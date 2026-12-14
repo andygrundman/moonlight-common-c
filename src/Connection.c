@@ -5,6 +5,7 @@ static ConnListenerConnectionTerminated originalTerminationCallback;
 static bool alreadyTerminated;
 static PLT_THREAD terminationCallbackThread;
 static int terminationCallbackErrorCode;
+static bool clockSyncInitialized;
 
 // Common globals
 char* RemoteAddrString;
@@ -72,6 +73,13 @@ void LiStopConnection(void) {
 
     // Set the interrupted flag
     LiInterruptConnection();
+
+    // Clock sync is optional and not a connection stage, so it is torn down separately
+    if (clockSyncInitialized) {
+        stopClockSync();
+        destroyClockSync();
+        clockSyncInitialized = false;
+    }
 
     if (stage == STAGE_INPUT_STREAM_START) {
         Limelog("Stopping input stream...");
@@ -530,6 +538,18 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     LC_ASSERT(stage == STAGE_INPUT_STREAM_START);
     ListenerCallbacks.stageComplete(STAGE_INPUT_STREAM_START);
     Limelog("done\n");
+
+    // Clock sync is optional, so a failure here does not fail the connection.
+    if (initializeClockSync(serverInfo->sptpPort) == 0) {
+        clockSyncInitialized = true;
+        if (serverInfo->sptpPort != 0) {
+            err = startClockSync();
+            if (err != 0) {
+                Limelog("Clock sync failed to start: %d\n", err);
+                err = 0;
+            }
+        }
+    }
 
     // Wiggle the mouse a bit to wake the display up
     LiSendMouseMoveEvent(1, 1);

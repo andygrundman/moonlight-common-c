@@ -555,6 +555,10 @@ typedef struct _SERVER_INFORMATION {
 
     // Specifies the 'ServerCodecModeSupport' from the /serverinfo response.
     int serverCodecModeSupport;
+
+    // Specifies the 'SptpPort' from the /serverinfo response, or 0 if it is not present.
+    // When set, an SPTP clock sync client runs for the duration of the connection.
+    unsigned short sptpPort;
 } SERVER_INFORMATION, *PSERVER_INFORMATION;
 
 // Use this function to zero the server information when allocated on the stack or heap
@@ -1040,6 +1044,42 @@ void LiRequestIdrFrame(void);
 #define LI_FF_PEN_TOUCH_EVENTS        0x01 // LiSendTouchEvent()/LiSendPenEvent() supported
 #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported
 uint32_t LiGetHostFeatureFlags(void);
+
+// Clock sync with the host (SPTP). Runs while connected if SERVER_INFORMATION.sptpPort is set.
+//
+// "Host time" is the host's monotonic clock in nanoseconds, the domain of the timestamps the
+// host's SPTP responder serves. "Client time" is LiGetMicroseconds().
+#define CLOCK_SYNC_STATE_STOPPED 0 // Not running: no SptpPort, not connected, or startup failed
+#define CLOCK_SYNC_STATE_SYNCING 1 // Running, but not enough samples to convert yet
+#define CLOCK_SYNC_STATE_SYNCED  2 // Conversions are available
+
+typedef struct _CLOCK_SYNC_STATS {
+    int state;                 // CLOCK_SYNC_STATE_*
+    int64_t offsetNs;          // Host time minus client time, now (hostNs = clientUs * 1000 + offsetNs)
+    double driftPpm;           // Rate of change of offsetNs, in parts per million
+    int64_t minRttNs;          // Lowest RTT in the sample window
+    int64_t avgRttNs;          // Mean RTT of the samples the estimate uses (the lowest quarter of the window)
+    int64_t srttNs;            // Smoothed RTT of every exchange (EWMA, gain 1/8, about 4 s), follows the current network
+    int64_t lastRttNs;         // RTT of the most recent sample
+    int64_t uncertaintyNs;     // Worst-case offset error from an asymmetric path (minRttNs / 2)
+    int64_t jitterNs;          // Mean absolute deviation of the selected samples from the estimate
+    uint32_t windowSamples;    // Samples in the window
+    uint32_t totalSamples;     // Samples accepted this connection
+    uint32_t requestsSent;     // Exchanges attempted this connection
+    uint32_t failedExchanges;  // Exchanges with no complete reply
+    uint32_t resets;           // Times the host clock was seen to jump and sync started over
+    uint64_t lastSampleUs;     // LiGetMicroseconds() of the most recent accepted sample, or 0
+} CLOCK_SYNC_STATS, *PCLOCK_SYNC_STATS;
+
+// Converts a host timestamp to client time. Returns false (and logs once per connection)
+// if clock sync is not in the CLOCK_SYNC_STATE_SYNCED state. Safe to call from any thread.
+bool LiClockConvertHostToClient(int64_t hostNs, int64_t* clientUs);
+
+// Converts a client timestamp to host time. Same conditions as LiClockConvertHostToClient().
+bool LiClockConvertClientToHost(int64_t clientUs, int64_t* hostNs);
+
+// Fills in the current clock sync status. Returns false if clock sync is not running.
+bool LiGetClockSyncStats(PCLOCK_SYNC_STATS stats);
 
 #ifdef __cplusplus
 }
