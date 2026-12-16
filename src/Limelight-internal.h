@@ -10,6 +10,8 @@
 #include "RtpAudioQueue.h"
 #include "RtpVideoQueue.h"
 #include "ByteBuffer.h"
+#include "ClockSync.h"
+#include "FrameTiming.h"
 
 #include <enet/enet.h>
 

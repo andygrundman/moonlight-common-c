@@ -1292,8 +1292,12 @@ static void controlReceiveThreadFunc(void* context) {
                 hdrEnabled = (enableByte != 0);
             }
 
+            // Frame timing is stored for use by LiGetFrameCaptureTimeUs()
+            if (ctlHdr->type == FRAME_TIMING_PACKET_TYPE) {
+                processFrameTimingPayload((const uint8_t*)(ctlHdr + 1), packetLength - (int)sizeof(*ctlHdr));
+            }
             // Process client callbacks in a separate thread
-            if (needsAsyncCallback(ctlHdr->type)) {
+            else if (needsAsyncCallback(ctlHdr->type)) {
                 queueAsyncCallback(ctlHdr, packetLength);
             }
             else if (ctlHdr->type == packetTypes[IDX_TERMINATION]) {

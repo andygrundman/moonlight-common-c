@@ -100,6 +100,12 @@ typedef struct _STREAM_CONFIGURATION {
     // in /launch and /resume requests.
     char remoteInputAesKey[16];
     char remoteInputAesIv[16];
+
+    // Requests frame capture timestamps from the host. The host's capture timestamp
+    // for a given frame can be queried with LiGetFrameCaptureTimeUs().
+    // 0 is off, 1 sends every frame, and N >= 2 sends the newest frame at most
+    // once every N ms.
+    int frameTimingIntervalMs;
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
 // Use this function to zero the stream configuration when allocated on the stack or heap
@@ -1076,6 +1082,16 @@ bool LiClockConvertClientToHost(int64_t clientUs, int64_t* hostNs);
 
 // Fills in the current clock sync status. Returns false if clock sync is not running.
 bool LiGetClockSyncStats(PCLOCK_SYNC_STATS stats);
+
+#define FRAME_TIMING_NONE      0 // No capture time is known for this frame (yet)
+#define FRAME_TIMING_EXACT     1 // The host sent this frame's capture time
+#define FRAME_TIMING_ESTIMATED 2 // Derived from another frame's entry and the RTP timestamps
+
+// Gets the host capture time of a frame, offset to the local client clock.
+// Pass the frame's frameNumber and rtpTimestamp. The return value indicates if the
+// frameCaptureUs value is exact (the host has sent the capture timestamp for the frame)
+// or an estimate (the metadata hasn't yet arrived). This function is safe to call from any thread.
+int LiGetFrameCaptureTimeUs(int frameNumber, uint32_t rtpTimestamp, uint64_t* frameCaptureUs);
 
 #ifdef __cplusplus
 }

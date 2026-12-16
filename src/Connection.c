@@ -80,6 +80,7 @@ void LiStopConnection(void) {
         destroyClockSync();
         clockSyncInitialized = false;
     }
+    resetFrameTiming();
 
     if (stage == STAGE_INPUT_STREAM_START) {
         Limelog("Stopping input stream...");
@@ -269,6 +270,14 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     memset(&LocalAddr, 0, sizeof(LocalAddr));
     NegotiatedVideoFormat = 0;
     memcpy(&StreamConfig, streamConfig, sizeof(StreamConfig));
+
+    // Before the control stream starts, so no entry from this connection is cleared
+    err = resetFrameTiming();
+    if (err != 0) {
+        Limelog("Frame timing failed to initialize: %d\n", err);
+        err = 0;
+    }
+
     RemoteAddrString = strdup(serverInfo->address);
 
     // The values in RTSP SETUP will be used to populate these.
