@@ -11,6 +11,8 @@
 #include "RtpVideoQueue.h"
 #include "PacketBufferPool.h"
 #include "ByteBuffer.h"
+#include "ClockSync.h"
+#include "FrameTiming.h"
 
 #include <enet/enet.h>
 #ifdef WIN32

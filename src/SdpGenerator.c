@@ -303,6 +303,12 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         snprintf(payloadStr, sizeof(payloadStr), "%" PRIu32, EncryptionFeaturesEnabled);
         err |= addAttributeString(&optionHead, "x-ss-general.encryptionEnabled", payloadStr);
 
+        // Ask for frame capture timestamps (Vibeshine extension, see FrameTiming.h)
+        if (StreamConfig.frameTimingIntervalMs > 0) {
+            snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.frameTimingIntervalMs);
+            err |= addAttributeString(&optionHead, "x-ml-video.enableFrameTiming", payloadStr);
+        }
+
         // Enable YUV444 if requested
         if (NegotiatedVideoFormat & VIDEO_FORMAT_MASK_YUV444) {
             err |= addAttributeString(&optionHead, "x-ss-video[0].chromaSamplingType", "1");
