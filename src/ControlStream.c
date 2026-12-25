@@ -1754,6 +1754,9 @@ static void controlReceiveThreadFunc(void* context) {
                         payload + ML_SPEAKER_PCM_HEADER_SIZE, MlSpeakerRead16(payload + 20));
                 }
             }
+            else if (ctlHdr->type == FRAME_TIMING_PACKET_TYPE) {
+                processFrameTimingPayload((const uint8_t*)(ctlHdr + 1), packetLength - (int)sizeof(*ctlHdr));
+            }
             else if (needsAsyncCallback(ctlHdr->type)) {
                 queueAsyncCallback(ctlHdr, packetLength);
             }

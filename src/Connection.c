@@ -5,6 +5,7 @@ static ConnListenerConnectionTerminated originalTerminationCallback;
 static atomic_bool alreadyTerminated;
 static PLT_THREAD terminationCallbackThread;
 static int terminationCallbackErrorCode;
+static bool clockSyncInitialized;
 
 // Common globals
 char* RemoteAddrString;
@@ -79,6 +80,13 @@ void LiStopConnection(void) {
     // Set the interrupted flag
     LiInterruptConnection();
 
+    // Clock sync is optional and not a connection stage, so it is torn down separately
+    if (clockSyncInitialized) {
+        stopClockSync();
+        destroyClockSync();
+        clockSyncInitialized = false;
+    }
+
     if (stage == STAGE_INPUT_STREAM_START) {
         Limelog("Stopping input stream...");
         stopInputStream();
@@ -103,6 +111,9 @@ void LiStopConnection(void) {
         stage--;
         Limelog("done\n");
     }
+    // Clear only after the control receiver has processed its last packet and joined.
+    resetFrameTiming();
+
     if (stage == STAGE_INPUT_STREAM_INIT) {
         Limelog("Cleaning up input stream...");
         destroyInputStream();
@@ -142,7 +153,7 @@ void LiStopConnection(void) {
         Limelog("done\n");
     }
     LC_ASSERT(stage == STAGE_NONE);
-    
+
     if (RemoteAddrString != NULL) {
         free(RemoteAddrString);
         RemoteAddrString = NULL;
@@ -277,6 +288,14 @@ static int LiStartConnectionInternal(PSERVER_INFORMATION serverInfo, PSTREAM_CON
     memset(&LocalAddr, 0, sizeof(LocalAddr));
     NegotiatedVideoFormat = 0;
     memcpy(&StreamConfig, streamConfig, sizeof(StreamConfig));
+
+    // Before the control stream starts, so no entry from this connection is cleared
+    err = resetFrameTiming();
+    if (err != 0) {
+        Limelog("Frame timing failed to initialize: %d\n", err);
+        err = 0;
+    }
+
     RemoteAddrString = strdup(serverInfo->address);
 
     // The values in RTSP SETUP will be used to populate these.
@@ -297,7 +316,7 @@ static int LiStartConnectionInternal(PSERVER_INFORMATION serverInfo, PSTREAM_CON
 
     alreadyTerminated = false;
     ConnectionInterrupted = false;
-    
+
     // Validate the audio configuration
     if (MAGIC_BYTE_FROM_AUDIO_CONFIG(StreamConfig.audioConfiguration) != 0xCA ||
             CHANNEL_COUNT_FROM_AUDIO_CONFIGURATION(StreamConfig.audioConfiguration) > AUDIO_CONFIGURATION_MAX_CHANNEL_COUNT) {
@@ -344,7 +363,7 @@ static int LiStartConnectionInternal(PSERVER_INFORMATION serverInfo, PSTREAM_CON
         Limelog("Disabling reference frame invalidation for 4K streaming with GFE\n");
         VideoCallbacks.capabilities &= ~CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
     }
-    
+
     Limelog("Initializing platform...");
     ListenerCallbacks.stageStarting(STAGE_PLATFORM_INIT);
     err = initializePlatform();
@@ -546,7 +565,19 @@ static int LiStartConnectionInternal(PSERVER_INFORMATION serverInfo, PSTREAM_CON
     LC_ASSERT(stage == STAGE_INPUT_STREAM_START);
     ListenerCallbacks.stageComplete(STAGE_INPUT_STREAM_START);
     Limelog("done\n");
-    
+
+    // Clock sync is optional, so a failure here does not fail the connection.
+    if (initializeClockSync(serverInfo->sptpPort) == 0) {
+        clockSyncInitialized = true;
+        if (serverInfo->sptpPort != 0) {
+            err = startClockSync();
+            if (err != 0) {
+                Limelog("Clock sync failed to start: %d\n", err);
+                err = 0;
+            }
+        }
+    }
+
     // Wiggle the mouse a bit to wake the display up
     LiSendMouseMoveEvent(1, 1);
     PltSleepMs(10);
