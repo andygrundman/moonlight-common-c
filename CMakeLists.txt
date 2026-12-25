@@ -131,3 +131,33 @@ target_include_directories(moonlight-common-c SYSTEM PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../tracy-xbox/public")
 
 target_compile_definitions(moonlight-common-c PRIVATE HAS_SOCKLEN_T)
+
+option(BUILD_TIMING_TESTS "Build POSIX clock sync and frame timing regression tests" OFF)
+option(TIMING_TESTS_TSAN "Instrument timing tests with ThreadSanitizer" OFF)
+if(BUILD_TIMING_TESTS)
+  enable_testing()
+  find_package(Threads REQUIRED)
+  foreach(target test_timing test_timing_lifecycle)
+    add_executable(${target} tests/${target}.c)
+    target_compile_definitions(${target} PRIVATE $<TARGET_PROPERTY:moonlight-common-c,COMPILE_DEFINITIONS>)
+    target_include_directories(${target} PRIVATE $<TARGET_PROPERTY:moonlight-common-c,INCLUDE_DIRECTORIES>)
+    target_link_libraries(${target} PRIVATE moonlight-common-c enet Threads::Threads)
+  endforeach()
+  add_test(NAME timing_lifecycle COMMAND test_timing_lifecycle)
+
+  set(timing_cases log_reentry uncertainty expiry conversion step_recovery
+      frame_order frame_boundaries frame_truncation frame_history
+      drift jitter protocol missing_reply concurrent_queries)
+  if("${BUILD_TYPE}" STREQUAL "XDEBUG")
+    list(APPEND timing_cases ordinary_cleanup persistent_cleanup)
+  endif()
+  foreach(case IN LISTS timing_cases)
+    add_test(NAME timing_${case} COMMAND test_timing ${case})
+    set_tests_properties(timing_${case} PROPERTIES TIMEOUT 5)
+  endforeach()
+  if(TIMING_TESTS_TSAN)
+    target_compile_options(test_timing PRIVATE -fsanitize=thread -g)
+    target_link_libraries(test_timing PRIVATE -fsanitize=thread)
+    set_tests_properties(timing_concurrent_queries PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1" TIMEOUT 20)
+  endif()
+endif()

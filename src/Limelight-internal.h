@@ -15,10 +15,10 @@
 #include "FrameTiming.h"
 
 #include <enet/enet.h>
+#include <stdatomic.h>
 #ifdef WIN32
 #include <gamingdeviceinformation.h>
 #endif
-#include <tracy/TracyC.h>
 
 // Stream-owned pools shared with the RTP queues and video depacketizer.
 // FEC block storage has its own cache; audio slots cover the 30-packet decode

@@ -2,7 +2,19 @@
 
 #include "Limelight.h"
 #include "Platform.h"
+
+#ifdef TRACY_ENABLE
 #include <tracy/TracyC.h>
+#else
+#define TracyCZoneN(ctx, name, active)          ((void)0)
+#define TracyCZoneEnd(ctx)                      ((void)0)
+#define TracyCLockAnnounce(lock)                ((void)0)
+#define TracyCLockTerminate(lock)               ((void)0)
+#define TracyCLockBeforeUnlock(lock)            ((void)0)
+#define TracyCLockAfterTryLock(lock, ok)        ((void)0)
+#define TracyCLockCustomName(lock, name, len)   ((void)0)
+#define TracyCAlloc(ptr, size)                  ((void)0)
+#endif
 
 typedef void(*ThreadEntry)(void* context);
 
@@ -55,6 +67,7 @@ typedef struct _PLT_EVENT {
 } PLT_EVENT;
 #endif
 
+int PltCreatePersistentMutex(PLT_MUTEX* mutex);
 int PltCreateMutex(PLT_MUTEX* mutex);
 void PltDeleteMutex(PLT_MUTEX* mutex);
 void PltLockMutex(PLT_MUTEX* mutex);

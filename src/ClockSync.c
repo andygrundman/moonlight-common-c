@@ -41,7 +41,9 @@
 #define CLOCK_SYNC_MIN_SAMPLES        5    // Samples needed before conversions are allowed
 #define CLOCK_SYNC_MIN_FIT_SAMPLES    6    // Selected samples needed to estimate drift
 #define CLOCK_SYNC_MIN_FIT_SPAN_NS    5000000000LL
-#define CLOCK_SYNC_MAX_DRIFT          500e-6
+#define CLOCK_SYNC_MAX_DRIFT_PPM      500
+#define CLOCK_SYNC_MAX_DRIFT          (CLOCK_SYNC_MAX_DRIFT_PPM * 1e-6)
+#define CLOCK_SYNC_MAX_AGE_US         5000000
 #define CLOCK_SYNC_MAX_RTT_NS         1000000000LL
 #define CLOCK_SYNC_STEP_THRESHOLD_NS  20000000LL // A sample this far off the estimate is an outlier
 #define CLOCK_SYNC_SRTT_SHIFT         3    // Smoothed RTT gain is 1/8, about 4 s at the steady interval
@@ -51,6 +53,7 @@ typedef struct _CLOCK_SYNC_SAMPLE {
     int64_t clientNs;  // Midpoint of T3 and T2 on the client clock
     int64_t offsetNs;  // Host clock minus client clock
     int64_t rttNs;
+    int64_t halfSpanNs; // Includes server residence time, unlike RTT
 } CLOCK_SYNC_SAMPLE;
 
 typedef struct _CLOCK_SYNC_ESTIMATE {
@@ -63,6 +66,7 @@ typedef struct _CLOCK_SYNC_ESTIMATE {
     int64_t srttNs;      // Smoothed RTT of every exchange (EWMA), tracks current network conditions
     int64_t lastRttNs;
     int64_t jitterNs;
+    int64_t uncertaintyNs; // Bound at refClientNs
     uint32_t windowSamples;
     uint32_t totalSamples;
     uint32_t requestsSent;
@@ -72,10 +76,10 @@ typedef struct _CLOCK_SYNC_ESTIMATE {
 } CLOCK_SYNC_ESTIMATE;
 
 static PLT_MUTEX estimateLock;
-static bool estimateLockCreated; // Never deleted, so LiClock* stay safe to call after the connection stops
+static atomic_bool estimateLockCreated; // Never deleted, so LiClock* stay safe to call after the connection stops
 static CLOCK_SYNC_ESTIMATE estimate;
-static bool loggedNotRunning;
-static bool loggedNotSynced;
+static atomic_bool loggedNotRunning;
+static atomic_bool loggedNotSynced;
 
 static uint16_t SptpPortNumber;
 static SOCKET sptpSocket = INVALID_SOCKET;
@@ -231,6 +235,29 @@ static int64_t estimatedOffsetAt(const CLOCK_SYNC_ESTIMATE* e, int64_t clientNs)
     return e->offsetNs + (int64_t)(e->drift * (double)(clientNs - e->refClientNs));
 }
 
+// Round up so the drift allowance is conservative even for sub-tick ages.
+static int64_t driftAllowanceNs(int64_t elapsedNs) {
+    const int divisor = 1000000 / CLOCK_SYNC_MAX_DRIFT_PPM;
+    return (elapsedNs + divisor - 1) / divisor;
+}
+
+static bool expired(const CLOCK_SYNC_ESTIMATE* e) {
+    return e->windowSamples && LiGetMicroseconds() - e->lastSampleUs >= CLOCK_SYNC_MAX_AGE_US;
+}
+
+// Readers can observe expiry even while the worker is asleep in backoff.
+// Only the worker resets the sample ring, before accepting another exchange.
+static CLOCK_SYNC_ESTIMATE readEstimate(void) {
+    PltLockMutex(&estimateLock);
+    CLOCK_SYNC_ESTIMATE e = estimate;
+    PltUnlockMutex(&estimateLock);
+    if (e.state != CLOCK_SYNC_STATE_STOPPED && expired(&e)) {
+        e.state = CLOCK_SYNC_STATE_SYNCING;
+        e.windowSamples = 0;
+    }
+    return e;
+}
+
 static void sortInt64(int64_t* v, int n) {
     for (int i = 1; i < n; i++) {
         int64_t x = v[i];
@@ -305,17 +332,36 @@ static void updateEstimate(int64_t lastRttNs) {
         double denom = selectedCount * sumXX - sumX * sumX;
         if (denom > 0) {
             drift = (selectedCount * sumXY - sumX * sumY) / denom;
-            if (drift > CLOCK_SYNC_MAX_DRIFT || drift < -CLOCK_SYNC_MAX_DRIFT) {
+            // A fit exactly at the limit can round a few ulps outside it.
+            // Keep rejecting implausible fits caused by queueing spikes.
+            if (drift > CLOCK_SYNC_MAX_DRIFT + 1e-12 || drift < -CLOCK_SYNC_MAX_DRIFT - 1e-12) {
                 drift = 0;
+            }
+            else if (drift > CLOCK_SYNC_MAX_DRIFT) {
+                drift = CLOCK_SYNC_MAX_DRIFT;
+            }
+            else if (drift < -CLOCK_SYNC_MAX_DRIFT) {
+                drift = -CLOCK_SYNC_MAX_DRIFT;
             }
         }
     }
     offsetAtRef = (sumY - drift * sumX) / selectedCount;
+    int64_t fittedOffsetNs = baseOffsetNs + (int64_t)offsetAtRef;
+    int64_t uncertaintyNs = INT64_MAX;
 
     for (i = 0; i < sampleCount; i++) {
         double residual;
         if (samples[i].rttNs > rttThreshold) {
             continue;
+        }
+        // Each exchange bounds the true offset around its own midpoint.
+        // Translate that interval to the fitted offset at the reference time,
+        // allowing 500 ppm drift and one tick of client clock quantization.
+        int64_t ageNs = refClientNs - samples[i].clientNs + samples[i].halfSpanNs;
+        int64_t boundNs = llabs(samples[i].offsetNs - fittedOffsetNs) +
+                          (samples[i].rttNs + 1) / 2 + driftAllowanceNs(ageNs) + 1000;
+        if (boundNs < uncertaintyNs) {
+            uncertaintyNs = boundNs;
         }
         residual = (double)(samples[i].offsetNs - baseOffsetNs) -
                    (offsetAtRef + drift * (double)(samples[i].clientNs - refClientNs));
@@ -324,7 +370,8 @@ static void updateEstimate(int64_t lastRttNs) {
 
     PltLockMutex(&estimateLock);
     estimate.refClientNs = refClientNs;
-    estimate.offsetNs = baseOffsetNs + (int64_t)offsetAtRef;
+    estimate.offsetNs = fittedOffsetNs;
+    estimate.uncertaintyNs = uncertaintyNs;
     estimate.drift = drift;
     estimate.minRttNs = rtts[0];
     estimate.avgRttNs = sumRttNs / selectedCount;
@@ -333,12 +380,15 @@ static void updateEstimate(int64_t lastRttNs) {
     estimate.windowSamples = (uint32_t)sampleCount;
     estimate.totalSamples++;
     estimate.lastSampleUs = LiGetMicroseconds();
-    if (estimate.state == CLOCK_SYNC_STATE_SYNCING && samplesSinceReset >= CLOCK_SYNC_MIN_SAMPLES) {
+    bool synced = estimate.state == CLOCK_SYNC_STATE_SYNCING && samplesSinceReset >= CLOCK_SYNC_MIN_SAMPLES;
+    if (synced) {
         estimate.state = CLOCK_SYNC_STATE_SYNCED;
-        Limelog("Clock sync: synced, host - client offset %lld us, min RTT %lld us\n",
-                (long long)(estimate.offsetNs / 1000), (long long)(estimate.minRttNs / 1000));
     }
     PltUnlockMutex(&estimateLock);
+
+    if (synced) {
+        Limelog("Clock sync: synced, min RTT %lld us\n", (long long)(rtts[0] / 1000));
+    }
 }
 
 static void addExchange(const CLOCK_SYNC_EXCHANGE* ex) {
@@ -351,6 +401,7 @@ static void addExchange(const CLOCK_SYNC_EXCHANGE* ex) {
     sample.rttNs = c2s + s2c;
     sample.offsetNs = (c2s - s2c) / 2;
     sample.clientNs = ex->t3 + (ex->t2 - ex->t3) / 2;
+    sample.halfSpanNs = ex->t2 - sample.clientNs;
 
     if (sample.rttNs < 0 || sample.rttNs > CLOCK_SYNC_MAX_RTT_NS) {
         return;
@@ -359,6 +410,12 @@ static void addExchange(const CLOCK_SYNC_EXCHANGE* ex) {
     // The RTT does not depend on the offset, so every valid exchange counts here, outliers
     // included, and it carries over a resync.
     PltLockMutex(&estimateLock);
+    if (expired(&estimate)) {
+        sampleCount = sampleNext = consecutiveOutliers = 0;
+        samplesSinceReset = 0;
+        estimate.state = CLOCK_SYNC_STATE_SYNCING;
+        estimate.windowSamples = 0;
+    }
     if (estimate.srttNs == 0) {
         estimate.srttNs = sample.rttNs;
     }
@@ -479,7 +536,7 @@ static void ClockSyncThreadProc(void* context) {
 
 int initializeClockSync(uint16_t sptpPort) {
     if (!estimateLockCreated) {
-        int err = PltCreateMutex(&estimateLock);
+        int err = PltCreatePersistentMutex(&estimateLock);
         if (err != 0) {
             return err;
         }
@@ -585,29 +642,20 @@ void destroyClockSync(void) {
 // Copies the estimate if conversions are possible, logging once per connection if not
 static bool getSyncedEstimate(CLOCK_SYNC_ESTIMATE* e) {
     if (!estimateLockCreated) {
-        if (!loggedNotRunning) {
-            loggedNotRunning = true;
-            Limelog("Clock sync is not running\n");
-        }
         return false;
     }
 
-    PltLockMutex(&estimateLock);
-    *e = estimate;
-    PltUnlockMutex(&estimateLock);
-
+    *e = readEstimate();
     if (e->state == CLOCK_SYNC_STATE_SYNCED) {
         return true;
     }
 
     if (e->state == CLOCK_SYNC_STATE_STOPPED) {
-        if (!loggedNotRunning) {
-            loggedNotRunning = true;
+        if (!atomic_exchange(&loggedNotRunning, true)) {
             Limelog("Clock sync is not running\n");
         }
     }
-    else if (!loggedNotSynced) {
-        loggedNotSynced = true;
+    else if (!atomic_exchange(&loggedNotSynced, true)) {
         Limelog("Clock sync is not synced yet\n");
     }
     return false;
@@ -650,18 +698,20 @@ bool LiGetClockSyncStats(PCLOCK_SYNC_STATS stats) {
         return false;
     }
 
-    PltLockMutex(&estimateLock);
-    e = estimate;
-    PltUnlockMutex(&estimateLock);
-
+    e = readEstimate();
     stats->state = e.state;
-    stats->offsetNs = e.totalSamples ? estimatedOffsetAt(&e, clientNowNs()) : 0;
-    stats->driftPpm = e.drift * 1e6;
+    if (e.windowSamples) {
+        int64_t nowNs = clientNowNs();
+        stats->offsetNs = estimatedOffsetAt(&e, nowNs);
+        stats->driftPpm = e.drift * 1e6;
+        // Allow both real clock drift and movement of our fitted line.
+        stats->uncertaintyNs = e.uncertaintyNs + llabs(stats->offsetNs - e.offsetNs) +
+                               driftAllowanceNs(llabs(nowNs - e.refClientNs));
+    }
     stats->minRttNs = e.minRttNs;
     stats->avgRttNs = e.avgRttNs;
     stats->srttNs = e.srttNs;
     stats->lastRttNs = e.lastRttNs;
-    stats->uncertaintyNs = e.minRttNs / 2;
     stats->jitterNs = e.jitterNs;
     stats->windowSamples = e.windowSamples;
     stats->totalSamples = e.totalSamples;
