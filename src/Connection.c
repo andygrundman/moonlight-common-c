@@ -80,7 +80,6 @@ void LiStopConnection(void) {
         destroyClockSync();
         clockSyncInitialized = false;
     }
-    resetFrameTiming();
 
     if (stage == STAGE_INPUT_STREAM_START) {
         Limelog("Stopping input stream...");
@@ -106,6 +105,9 @@ void LiStopConnection(void) {
         stage--;
         Limelog("done\n");
     }
+    // Clear only after the control receiver has processed its last packet and joined.
+    resetFrameTiming();
+
     if (stage == STAGE_INPUT_STREAM_INIT) {
         Limelog("Cleaning up input stream...");
         destroyInputStream();

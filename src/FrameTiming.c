@@ -7,8 +7,8 @@
 // Exact entries kept, indexed by frame number
 #define FRAME_TIMING_HISTORY     1024
 
-// Furthest from the newest entry that a capture time is estimated (60 s at 90 kHz)
-#define FRAME_TIMING_MAX_ESTIMATE_TICKS (60 * 90000)
+// Furthest from the newest entry that a capture time is estimated
+#define FRAME_TIMING_MAX_ESTIMATE_TICKS (1 * 90000)
 
 #define RTP_CLOCK_HZ 90000
 
@@ -20,7 +20,7 @@ typedef struct _FRAME_TIMING_ENTRY {
 } FRAME_TIMING_ENTRY;
 
 static PLT_MUTEX timingLock;
-static bool timingLockCreated; // Never deleted, so lookups stay safe after the connection stops
+static atomic_bool timingLockCreated; // Never deleted, so lookups stay safe after the connection stops
 static FRAME_TIMING_ENTRY history[FRAME_TIMING_HISTORY];
 static FRAME_TIMING_ENTRY newest;
 static bool loggedFirstPacket;
@@ -28,7 +28,7 @@ static bool loggedBadPacket;
 
 int resetFrameTiming(void) {
     if (!timingLockCreated) {
-        int err = PltCreateMutex(&timingLock);
+        int err = PltCreatePersistentMutex(&timingLock);
         if (err != 0) {
             return err;
         }

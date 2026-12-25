@@ -1049,6 +1049,7 @@ uint32_t LiGetHostFeatureFlags(void);
 
 // Clock sync with the host (SPTP). Runs while connected if SERVER_INFORMATION.sptpPort is set.
 //
+// After 5 seconds without an accepted sample, sync requires five fresh samples.
 // "Host time" is the host's monotonic clock in nanoseconds, the domain of the timestamps the
 // host's SPTP responder serves. "Client time" is LiGetMicroseconds().
 #define CLOCK_SYNC_STATE_STOPPED 0 // Not running: no SptpPort, not connected, or startup failed
@@ -1063,7 +1064,7 @@ typedef struct _CLOCK_SYNC_STATS {
     int64_t avgRttNs;          // Mean RTT of the samples the estimate uses (the lowest quarter of the window)
     int64_t srttNs;            // Smoothed RTT of every exchange (EWMA, gain 1/8, about 4 s), follows the current network
     int64_t lastRttNs;         // RTT of the most recent sample
-    int64_t uncertaintyNs;     // Worst-case offset error from an asymmetric path (minRttNs / 2)
+    int64_t uncertaintyNs;     // Offset error bound including asymmetry and up to 500 ppm relative drift
     int64_t jitterNs;          // Mean absolute deviation of the selected samples from the estimate
     uint32_t windowSamples;    // Samples in the window
     uint32_t totalSamples;     // Samples accepted this connection

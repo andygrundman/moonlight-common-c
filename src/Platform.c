@@ -122,7 +122,7 @@ void PltSleepMsInterruptible(PLT_THREAD* thread, int ms) {
     }
 }
 
-int PltCreateMutex(PLT_MUTEX* mutex) {
+int PltCreatePersistentMutex(PLT_MUTEX* mutex) {
 #if defined(LC_WINDOWS)
     InitializeSRWLock(mutex);
 #elif defined(__WIIU__)
@@ -135,6 +135,14 @@ int PltCreateMutex(PLT_MUTEX* mutex) {
         return err;
     }
 #endif
+    return 0;
+}
+
+int PltCreateMutex(PLT_MUTEX* mutex) {
+    int err = PltCreatePersistentMutex(mutex);
+    if (err != 0) {
+        return err;
+    }
     activeMutexes++;
     return 0;
 }

@@ -47,6 +47,7 @@ typedef struct _PLT_EVENT {
 } PLT_EVENT;
 #endif
 
+int PltCreatePersistentMutex(PLT_MUTEX* mutex);
 int PltCreateMutex(PLT_MUTEX* mutex);
 void PltDeleteMutex(PLT_MUTEX* mutex);
 void PltLockMutex(PLT_MUTEX* mutex);
